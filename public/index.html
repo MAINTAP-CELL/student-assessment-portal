@@ -4945,18 +4945,22 @@ function setSemLock(clsName, sem, on){
   else delete locks[sem];
   state.classTermSettings[clsName] = Object.assign({}, old, { locks });
 }
+let semLockYear = '';   // the year the admin has chosen on the Lock / Unlock Semester page ('' = none chosen yet)
+function semLockYearChanged(v){ semLockYear = v; navigate('semesterLock'); }
 function semLockAll(sem, on){
-  const names = liveClasses().map(c=>c.name);
-  if(!confirm(`${on?'Lock':'Unlock'} the ${sem==='s1'?'1st':'2nd'} semester for ALL ${names.length} classes?`)) return;
+  if(!semLockYear){ toast('Select the year first.', true); return; }
+  const names = liveClasses().filter(c=>c.year===semLockYear).map(c=>c.name);
+  if(!names.length){ toast(`There are no classes in ${semLockYear}.`, true); return; }
+  if(!confirm(`${on?'Lock':'Unlock'} the ${sem==='s1'?'1st':'2nd'} semester for all ${names.length} ${semLockYear} classes?`)) return;
   names.forEach(n=> setSemLock(n, sem, on));
-  navigate('semesterLock'); toast(`${sem==='s1'?'1st':'2nd'} semester ${on?'locked':'unlocked'} for all classes.`);
+  navigate('semesterLock'); toast(`${semLockYear}: ${sem==='s1'?'1st':'2nd'} semester ${on?'locked':'unlocked'} for ${names.length} class(es).`);
 }
 function semLockOne(clsName, sem, on){
   setSemLock(clsName, sem, on); navigate('semesterLock');
   toast(`${clsName}: ${sem==='s1'?'1st':'2nd'} semester ${on?'locked':'unlocked'}.`);
 }
 RENDER.semesterLock = function(){
-  const cls = liveClasses().slice().sort((a,b)=>a.name.localeCompare(b.name));
+  const cls = liveClasses().filter(c=>c.year===semLockYear).sort((a,b)=>a.name.localeCompare(b.name));
   const cell = (c, sem)=>{
     const lk = isSemLocked(c.name, sem), info = lk ? state.classTermSettings[c.name].locks[sem] : null;
     return `<td>${lk ? `<span style="color:var(--clay);font-weight:700;">🔒 Locked</span><div style="font-size:11px;color:var(--slate);">${escUploadText(info.by||'')} · ${escUploadText(String(info.at||'').slice(0,10))}</div>` : '<span style="color:var(--sage);">Open</span>'}
@@ -4966,13 +4970,14 @@ RENDER.semesterLock = function(){
     <div class="page-head"><h1>Lock / Unlock Semester</h1>
       <p>When a semester's results are final, lock it. A locked semester cannot be changed by anyone — scores cannot be typed, corrected or uploaded — until the admin unlocks it here.</p></div>
     <div class="toolbar">
-      <button class="btn btn-primary" onclick="semLockAll('s1',true)">🔒 Lock 1st semester — all classes</button>
-      <button class="btn btn-primary" onclick="semLockAll('s2',true)">🔒 Lock 2nd semester — all classes</button>
-      <button class="btn btn-ghost" onclick="semLockAll('s1',false)">Unlock 1st — all</button>
-      <button class="btn btn-ghost" onclick="semLockAll('s2',false)">Unlock 2nd — all</button>
+      <div class="field"><label>Year</label><select id="sl-year" onchange="semLockYearChanged(this.value)"><option value="">***SELECT YEAR***</option>${['Year 1','Year 2','Year 3'].map(y=>`<option ${y===semLockYear?'selected':''}>${y}</option>`).join('')}</select></div>
+      <button class="btn btn-primary" onclick="semLockAll('s1',true)">🔒 Lock 1st semester${semLockYear?' — '+semLockYear:''}</button>
+      <button class="btn btn-primary" onclick="semLockAll('s2',true)">🔒 Lock 2nd semester${semLockYear?' — '+semLockYear:''}</button>
+      <button class="btn btn-ghost" onclick="semLockAll('s1',false)">Unlock 1st${semLockYear?' — '+semLockYear:''}</button>
+      <button class="btn btn-ghost" onclick="semLockAll('s2',false)">Unlock 2nd${semLockYear?' — '+semLockYear:''}</button>
     </div>
     <div class="card" style="overflow-x:auto;"><table><thead><tr><th>Class</th><th>Learning area</th><th>1st semester</th><th>2nd semester</th></tr></thead><tbody>
-      ${cls.map(c=>`<tr><td style="font-weight:600;white-space:nowrap;">${escUploadText(c.name)}</td><td>${escUploadText(c.learningArea)}</td>${cell(c,'s1')}${cell(c,'s2')}</tr>`).join('') || '<tr><td colspan="4">No classes.</td></tr>'}
+      ${cls.map(c=>`<tr><td style="font-weight:600;white-space:nowrap;">${escUploadText(c.name)}</td><td>${escUploadText(c.learningArea)}</td>${cell(c,'s1')}${cell(c,'s2')}</tr>`).join('') || `<tr><td colspan="4" style="text-align:center;color:var(--slate);">${semLockYear ? 'No classes in '+semLockYear+'.' : 'Select a year to see its classes.'}</td></tr>`}
     </tbody></table></div>`;
 };
 
