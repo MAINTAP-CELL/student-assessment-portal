@@ -569,6 +569,7 @@
       <div class="nav-item" data-view="captureSubject" data-staff-only="1"><span class="dot"></span>Capture Assessment (Per Subject)</div>
       <div class="nav-item" data-view="scoreUpdate" data-staff-only="1"><span class="dot"></span>Score Update</div>
       <div class="nav-item" data-view="assessRecords" data-admin-only="1"><span class="dot"></span>Assessment Records</div>
+      <div class="nav-item" data-view="dataHealth" data-admin-only="1"><span class="dot"></span>Data Health Check</div>
       <div class="nav-item" data-view="manageStudents" data-admin-only="1"><span class="dot"></span>Manage Students</div>
       <div class="nav-item" data-view="parentAccess" data-admin-only="1"><span class="dot"></span>Parent Portal Access</div>
       <div class="nav-item" data-view="transcript" data-teacher-gate="1"><span class="dot"></span>Transcript / Statement</div>
@@ -1189,7 +1190,7 @@ async function doLogout(silent){
    NAV / ROUTER
    ============================================================ */
 const VIEW_TITLES = {
-  dashboard:'Dashboard', register:'Register Student', captureSubject:'Capture Assessment — Per Subject',
+  dashboard:'Dashboard', assessRecords:'Assessment Records', dataHealth:'Data Health Check', register:'Register Student', captureSubject:'Capture Assessment — Per Subject',
   captureStudent:'Capture Assessment — Per Student', scoreUpdate:'Score Update', manageStudents:'Manage Students',
   parentAccess:'Parent Portal Access',
   transcript:'Transcript / Statement of Results', schoolInfo:'Update School Info', addUser:'Add User',
@@ -1224,6 +1225,7 @@ function initView(view){
     case 'awards': if(document.getElementById('aw-form')) renderAwards(); break;
     case 'schoolMonitor': if(document.getElementById('sm-year')) smRefreshClasses(); break;
     case 'remedial': if(document.getElementById('rem-year')) renderRemedial(); break;
+    case 'dataHealth': if(document.getElementById('dh-box')) renderDataHealth(); break;
     case 'terminalReport': if(document.getElementById('trm-area')) trmRefreshClasses(); else if(document.getElementById('trm-student')) renderTerminalReport(); break;
     case 'backup': loadBackups(); break;
     case 'schoolInfo': siInit(); break;
@@ -3245,6 +3247,8 @@ function uploadBulkScores(){
     if(!cols.isSystem && !modeKey) fileReasons.push('Select the Assessment Mode (e.g. Mid Term) before uploading a file from another system, so the scores are saved under the right assessment.');
     if(fileReasons.length){ fail(fileReasons); return; }
 
+    const pre = precheckScoreUpload(rows, headerIdx, cols, modeKey, subj, sem);
+    const run = ()=>{
     const modeLabelOf = key => (ASSESSMENT_MODES.find(m=>m.key===key)||{}).label || key;
     const saved = [], rejected = [];
     let skippedNoScore = 0, differentOverall = 0;
@@ -3345,6 +3349,8 @@ function uploadBulkScores(){
       toast('No scores found in the sheet.', true);
     }
     fileInput.value = '';
+    };
+    if(pre.issues.length) showUploadPrecheck(pre, run, ()=>{ fileInput.value = ''; }); else run();
   };
   reader.readAsArrayBuffer(file);
 }
@@ -4716,6 +4722,166 @@ function arApplySearch(){
 }
 
 
+/* ============================================================
+   UPLOAD PRE-CHECK — summarises a score file per class BEFORE anything is saved, so mistakes such as marks
+   that are bigger than their overall score are seen (and can be cancelled) instead of rejecting a whole class.
+   ============================================================ */
+function precheckScoreUpload(rows, headerIdx, cols, modeKey, subj, sem){
+  const groups = {}; const modeLabel = k => (ASSESSMENT_MODES.find(m=>m.key===k)||{}).label || k;
+  for(let i=headerIdx+1; i<rows.length; i++){
+    const row = rows[i];
+    if(!row || row.every(isBlankCell) || /^powered by/i.test(String(row[0]||'').trim())) continue;
+    const refRaw = isBlankCell(row[cols.ref]) ? '' : String(row[cols.ref]).trim();
+    if(!refRaw && isBlankCell(row[cols.name])) continue;
+    const st = refRaw ? state.students.find(x=> x.assRefId.toLowerCase()===refRaw.toLowerCase()) : null;
+    const cname = st ? st.class : '(not registered in the system)';
+    const g = groups[cname] || (groups[cname] = { rows:0, modes:{} });
+    g.rows++;
+    const cands = [];
+    if(cols.isSystem) cols.components.forEach(c=>{ if(c.raw>=0 && !isBlankCell(row[c.raw])) cands.push({ key:c.key, raw:row[c.raw], max: c.max>=0 ? row[c.max] : '' }); });
+    else if(!isBlankCell(row[cols.score])) cands.push({ key:modeKey, raw:row[cols.score], max: cols.overall>=0 ? row[cols.overall] : '' });
+    const saved = st ? getAssessmentOveralls(st.class, subj, sem) : {};
+    cands.forEach(c=>{
+      const raw = Number(c.raw); if(isNaN(raw)) return;
+      let max = isBlankCell(c.max) ? NaN : Number(c.max);
+      const fromSheet = !(isNaN(max) || max<=0);
+      if(!fromSheet) max = saved[c.key] != null ? saved[c.key] : NaN;
+      const m = g.modes[c.key] || (g.modes[c.key] = { n:0, maxRaw:0, over:0, noMax:0, sheetMax:new Set(), saved:saved[c.key] });
+      m.n++; m.maxRaw = Math.max(m.maxRaw, raw);
+      if(fromSheet) m.sheetMax.add(max);
+      if(isNaN(max)) m.noMax++; else if(raw > max) m.over++;
+    });
+  }
+  const table = [], issues = [];
+  Object.entries(groups).sort((a,b)=>a[0].localeCompare(b[0])).forEach(([cname, g])=>{
+    if(!state.students.some(x=>x.class===cname)){ table.push({ cname, mode:'—', n:g.rows, note:'These rows are not registered in the system and will be rejected.', bad:true }); issues.push(cname); return; }
+    Object.entries(g.modes).forEach(([k, m])=>{
+      const sheetMax = [...m.sheetMax].sort((a,b)=>a-b);
+      let note = '', bad = false;
+      if(m.over){ bad = true; note = `${m.over} mark(s) are bigger than their overall score (highest mark ${m.maxRaw}) — these rows will be rejected. Check the OverallScore column.`; }
+      else if(m.noMax){ bad = true; note = `${m.noMax} mark(s) have no overall score on the sheet and none saved — they will be rejected.`; }
+      else if(sheetMax.length && m.saved != null && !(sheetMax.length===1 && sheetMax[0]===m.saved)) note = `Sheet is out of ${sheetMax.join(' / ')}; the class default is ${m.saved}. These students will be graded out of the sheet's figure.`;
+      else if(sheetMax.length > 1) note = `The sheet mixes different overall scores (${sheetMax.join(', ')}).`;
+      table.push({ cname, mode: modeLabel(k), n:m.n, maxRaw:m.maxRaw, over:m.over, sheetMax, saved:m.saved, note, bad });
+      if(bad || (note && sheetMax.length>1)) issues.push(cname + ' / ' + k);
+    });
+  });
+  return { table, issues, classCount:Object.keys(groups).length, rows:Object.values(groups).reduce((a,g)=>a+g.rows,0) };
+}
+function showUploadPrecheck(pre, run, cancel){
+  const rowsHtml = pre.table.map(t=>`<tr style="${t.bad?'background:#fbeae6;':''}"><td style="font-weight:600;white-space:nowrap;">${escUploadText(t.cname)}</td><td>${escUploadText(t.mode)}</td><td class="mono">${t.n}</td><td class="mono">${t.maxRaw!=null?t.maxRaw:''}</td><td class="mono">${t.sheetMax&&t.sheetMax.length?t.sheetMax.join(' / '):'—'}</td><td class="mono">${t.saved!=null?t.saved:'—'}</td><td style="font-size:12px;line-height:1.5;">${t.bad?'⚠ ':''}${escUploadText(t.note)||'OK'}</td></tr>`).join('');
+  const bad = pre.table.filter(t=>t.bad).length;
+  window.__precheckRun = ()=>{ closeModal(); run(); };
+  window.__precheckCancel = ()=>{ closeModal(); if(cancel) cancel(); toast('Upload cancelled — nothing was saved.'); };
+  openModal(`
+    <div class="modal-head"><h3 class="serif" style="color:${bad?'var(--clay)':'#8a6d10'};">${bad?'⚠':'◐'} Check before saving</h3><button class="modal-close" onclick="__precheckCancel()">×</button></div>
+    <div class="modal-body">
+      <div style="font-size:13px;margin-bottom:10px;">The file has <b>${pre.rows}</b> student row(s) across <b>${pre.classCount}</b> class(es). Nothing has been saved yet.${bad?` <b style="color:var(--clay);">${bad} line(s) below will be rejected.</b> Cancel, fix the file, and upload again — or continue to save everything that is valid.`:''}</div>
+      <table><thead><tr><th>Class</th><th>Assessment</th><th>Rows</th><th>Highest mark</th><th>Sheet overall</th><th>Class default</th><th>Result</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="__precheckCancel()">Cancel — fix the file</button><button class="btn btn-primary" onclick="__precheckRun()">${bad?'Save the valid rows':'Continue and save'}</button></div>
+  `);
+  document.getElementById('modal-inner').style.maxWidth = '1000px';
+}
+
+/* ============================================================
+   DATA HEALTH CHECK (admin) — scans every active student's scores for problems worth checking
+   ============================================================ */
+const DH_TYPES = {
+  zeroExam: 'Exam saved as 0 while other assessments have marks',
+  over:     'Score is bigger than its overall score',
+  stale:    "Class overall score no longer matches the students' marks",
+  missing:  'Some assessments missing (others captured)',
+  none:     'No scores captured for a subject offered'
+};
+function computeDataHealth(){
+  const issues = [];
+  const clsMap = new Map(liveClasses().map(c=>[c.name, c]));
+  const stat = {}; // class||subj||sem||mode -> { def, maxes:{}, n }
+  state.students.forEach(st=>{
+    if(st.status !== 'active') return;
+    const cls = clsMap.get(st.class); if(!cls) return;
+    (cls.subjects||[]).forEach(subj=>{
+      ['s1','s2'].forEach(sem=>{
+        const bySem = st.components && st.components[subj] && st.components[subj][cls.year] && st.components[subj][cls.year][sem];
+        const ov = getAssessmentOveralls(cls.name, subj, sem);
+        const base = { cls:cls.name, ref:st.assRefId, name:fullName(st), subject:subj, sem };
+        if(!bySem){ if(getScore(st, subj, cls.year, sem) == null) issues.push({ ...base, type:'none', detail:'No scores captured' }); return; }
+        const present = ASSESSMENT_MODES.filter(m=> bySem[m.key] != null);
+        if(!present.length) return;
+        const othersSum = present.filter(m=>m.key!=='exams').reduce((a,m)=>a + Number(bySem[m.key]||0), 0);
+        if(bySem.exams === 0 && othersSum > 0) issues.push({ ...base, type:'zeroExam', detail:`Exam 0 (out of ${getComponentMax(st,subj,cls.year,sem,'exams',ov) ?? '?'}); other marks: ${present.filter(m=>m.key!=='exams').map(m=>m.label.split(' ')[0]+' '+bySem[m.key]).join(', ')}` });
+        present.forEach(m=>{
+          const raw = Number(bySem[m.key]), max = getComponentMax(st, subj, cls.year, sem, m.key, ov);
+          if(max != null && max > 0 && raw > max) issues.push({ ...base, type:'over', detail:`${m.label}: ${raw} is bigger than its overall score ${max}` });
+          const k = [cls.name, subj, sem, m.key].join('||');
+          const o = stat[k] || (stat[k] = { cls:cls.name, subj, sem, mode:m, def: ov[m.key], maxes:{}, n:0 });
+          o.n++; const own = (bySem._max && bySem._max[m.key]) || ov[m.key]; o.maxes[own] = (o.maxes[own]||0) + 1;
+        });
+        if(present.length < ASSESSMENT_MODES.length) issues.push({ ...base, type:'missing', detail:'Missing: ' + ASSESSMENT_MODES.filter(m=>bySem[m.key]==null).map(m=>m.label.split(' ')[0]).join(', ') });
+      });
+    });
+  });
+  Object.values(stat).forEach(o=>{
+    if(o.def == null || o.n < 3) return;
+    const [topMax, cnt] = Object.entries(o.maxes).sort((a,b)=>b[1]-a[1])[0];
+    if(Number(topMax) !== Number(o.def) && cnt/o.n >= 0.5) issues.push({ cls:o.cls, ref:'', name:'(whole class)', subject:o.subj, sem:o.sem, type:'stale', detail:`${o.mode.label}: saved overall is ${o.def} but ${cnt} of ${o.n} students were graded out of ${topMax}` });
+  });
+  return issues;
+}
+RENDER.dataHealth = function(){
+  const classes = liveClasses().map(c=>c.name).sort();
+  return `
+    <div class="page-head"><h1>Data Health Check</h1>
+      <p>Scans every active student's scores and lists problems worth checking before reports are printed. Nothing is changed by this page.</p></div>
+    <div class="toolbar">
+      <div class="field"><label>Class</label><select id="dh-class" onchange="dhRender()"><option value="">All classes</option>${classes.map(c=>`<option>${c}</option>`).join('')}</select></div>
+      <div class="field"><label>Semester</label><select id="dh-sem" onchange="dhRender()"><option value="">Both</option><option value="s1">1st Sem</option><option value="s2">2nd Sem</option></select></div>
+      <div class="field"><label>Problem</label><select id="dh-type" onchange="dhRender()"><option value="">All serious problems</option>${Object.entries(DH_TYPES).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></div>
+      <button class="btn btn-gold" onclick="renderDataHealth()">↻ Run check again</button>
+      <button class="btn btn-ghost" style="margin-left:auto;" onclick="dhDownload()">Download Excel ⬇</button>
+    </div>
+    <div class="toolbar"><div class="field"><input id="dh-search" placeholder="AUTO SEARCH.." oninput="dhRender()" autocomplete="off"></div><div class="field"><select id="dh-subject" onchange="dhRender()"><option value="">All subjects</option></select></div></div>
+    <div id="dh-cards" style="display:flex;gap:10px;flex-wrap:wrap;margin:8px 0;"></div>
+    <div class="card" style="overflow-x:auto;"><div id="dh-box"><div class="empty"><b>Checking…</b></div></div></div>`;
+};
+function renderDataHealth(){
+  window.__dh = computeDataHealth();
+  const subs = [...new Set(window.__dh.map(i=>i.subject))].sort(), sel = document.getElementById('dh-subject');
+  if(sel){ const cur = sel.value; sel.innerHTML = '<option value="">All subjects</option>' + subs.map(s=>`<option ${s===cur?'selected':''}>${s}</option>`).join(''); }
+  dhRender();
+}
+function dhFiltered(){
+  const g = id => (document.getElementById(id)||{}).value || '';
+  const cls = g('dh-class'), sem = g('dh-sem'), type = g('dh-type'), q = g('dh-search').toLowerCase().trim(), subj = g('dh-subject');
+  return (window.__dh||[]).filter(i=> (!cls || i.cls===cls) && (!sem || i.sem===sem) && (!subj || i.subject===subj)
+    && (type ? i.type===type : (i.type!=='missing' && i.type!=='none'))
+    && (!q || (i.name+' '+i.ref+' '+i.cls+' '+i.subject).toLowerCase().includes(q)));
+}
+function dhRender(){
+  const box = document.getElementById('dh-box'); if(!box) return;
+  const all = window.__dh || [];
+  const counts = {}; all.forEach(i=>{ counts[i.type] = (counts[i.type]||0) + 1; });
+  document.getElementById('dh-cards').innerHTML = Object.entries(DH_TYPES).map(([k,v])=>{
+    const n = counts[k]||0, serious = k!=='missing' && k!=='none';
+    return `<div style="flex:1;min-width:190px;border:1px solid var(--rule);border-radius:6px;padding:10px 12px;background:${n&&serious?'#fbeae6':'#fff'};cursor:pointer;" onclick="document.getElementById('dh-type').value='${k}';dhRender();"><div style="font-size:22px;font-weight:700;">${n}</div><div style="font-size:12px;color:var(--slate);">${v}</div></div>`;
+  }).join('');
+  const list = dhFiltered();
+  if(!list.length){ box.innerHTML = '<div class="empty"><div class="glyph">✔</div><b>No problems found</b><p>Nothing to check for this selection.</p></div>'; return; }
+  const shown = list.slice(0, 500);
+  box.innerHTML = `<div style="padding:8px 4px 12px;font-size:13px;color:var(--slate);">${list.length} item(s)${list.length>500?' — showing the first 500, download the Excel for all':''}</div>
+    <table><thead><tr><th>Class</th><th>Ass't Ref ID</th><th>Student</th><th>Subject</th><th>Sem</th><th>Problem</th><th>Detail</th></tr></thead><tbody>${
+      shown.map(i=>`<tr><td style="white-space:nowrap;">${escUploadText(i.cls)}</td><td class="mono">${escUploadText(i.ref)}</td><td>${escUploadText(i.name)}</td><td>${escUploadText(i.subject)}</td><td>${i.sem==='s1'?'1st':'2nd'}</td><td>${escUploadText(DH_TYPES[i.type])}</td><td style="font-size:12px;">${escUploadText(i.detail)}</td></tr>`).join('')}</tbody></table>`;
+}
+function dhDownload(){
+  if(typeof XLSX === 'undefined'){ toast('Spreadsheet engine failed to load — check your connection.', true); return; }
+  const list = dhFiltered(); if(!list.length){ toast('Nothing to download for this selection.', true); return; }
+  const rows = [['Class',"Ass't Ref ID",'Student','Subject','Semester','Problem','Detail','Correct value (fill in)']].concat(list.map(i=>[i.cls,i.ref,i.name,i.subject,i.sem==='s1'?'1st':'2nd',DH_TYPES[i.type],i.detail,'']));
+  const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = [14,15,30,30,9,50,70,20].map(w=>({wch:w}));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'DATA HEALTH');
+  XLSX.writeFile(wb, 'Data_Health_Check.xlsx'); toast(`Downloaded ${list.length} item(s).`);
+}
+
 /* ---------------- User Manual (auto-generated from the live sidebar) ---------------- */
 /* Add a short description here whenever a new nav-item/view is introduced; anything
    missing still shows up automatically with a sensible fallback line, so the manual
@@ -4730,6 +4896,7 @@ const MANUAL_DESCRIPTIONS = {
   register: 'Add a new student one at a time, or bulk-register a whole class: download the Excel template, fill it in offline (the first column is the Ass\'tRefID the school provides for each student, which becomes that student\'s ID in the system) and upload it back — rows with a missing, invalid or duplicate ID are rejected with reasons. Also lets you look up and re-open an existing student\'s registration for editing.',
   captureSubject: 'Enter scores for every candidate offering one subject in one class and semester. Download the score template, or upload a filled template or a file from another system: each student is verified by Ass\'t Ref ID, name, learning area, year of entry and subject, and the scores and overall scores are saved against their own class. Choose the Assessment Mode when uploading an external file.',
   captureStudent: 'Record one student\'s scores across all of their subjects at once, instead of moving subject by subject.',
+  dataHealth: 'Admin only. Scans the scores of every student and lists the problems worth checking before reports are printed: exam marks saved as 0 while other assessments have marks, scores above their overall score, class overall scores that no longer match the marks, and assessments still missing. Filter by class, subject, semester and problem type, then download the list as Excel.',
   assessRecords: 'Admin only. Shows the captured scores of every student offering a subject. Choose the Year of Exam, the Semester, the Mode of Assessment (or Overall Score) and the Subject, then click Submit. Use the Auto Search box to find a student by name, ID or class; students whose score is missing show Not captured.',
   scoreUpdate: 'Correct a previously captured score for a specific class, subject and semester without repeating the whole capture flow.',
   manageStudents: 'Browse, filter (by year, learning area and class), edit, drop subjects for, transfer, or progress students to their next class, repeat or delete a student, and download an Excel sheet of all student data for a selected class. Also where bio-data, house, boarding status, gender and photo are edited after registration.',
