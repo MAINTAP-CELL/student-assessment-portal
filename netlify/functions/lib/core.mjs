@@ -376,6 +376,25 @@ function applyStudentOp(existing, op, principal) {
   return { student: s, partial: denied > 0 };
 }
 
+/* Semester locks are kept in the class term settings (config.classTermSettings[class].locks[sem]). While a semester is
+   locked for a class, no score or component of that semester may change — for anyone, the admin included. */
+const lockedSemsOf = (cfg, cls) => {
+  const L = cfg && cfg.classTermSettings && cfg.classTermSettings[cls] && cfg.classTermSettings[cls].locks;
+  return L ? Object.keys(L).filter(k => L[k] && L[k].on) : [];
+};
+function touchesLockedSem(oldStu, op, locked) {
+  if (!locked.length || !op.sub) return false;
+  for (const k of ['scores', 'components']) {
+    const subs = op.sub[k] || {};
+    for (const subj of Object.keys(subs)) {
+      const nw = subs[subj] || {}, od = (oldStu[k] || {})[subj] || {};
+      for (const y of new Set([...Object.keys(nw), ...Object.keys(od)])) {
+        for (const sem of locked) if (JSON.stringify(nw[y] && nw[y][sem]) !== JSON.stringify(od[y] && od[y][sem])) return true;
+      }
+    }
+  }
+  return false;
+}
 async function saveStudents(ctx, principal, changes, rejected) {
   const db = ctx.db;
   const ops = (changes.upsert || []).filter(op => op && typeof op.id === 'string');
@@ -399,6 +418,8 @@ async function saveStudents(ctx, principal, changes, rejected) {
     if (r && r.rejected) rejected.push({ id: op.id, reason: r.rejected });
     else if (r && r.partial) rejected.push({ id: op.id, reason: 'some changes were not allowed' });
   };
+  const needLock = ops.some(op => op.sub && ((op.sub.scores && Object.keys(op.sub.scores).length) || (op.sub.components && Object.keys(op.sub.components).length)));
+  const lockCfg = needLock ? await cfgOnce(ctx) : null;
   for (const [key, list0] of byShard) {
     let results = [], moved = [];
     await update(db, key, [], list => {
@@ -407,6 +428,7 @@ async function saveStudents(ctx, principal, changes, rejected) {
       for (const op of list0) {
         const i = list.findIndex(s => s.id === op.id);
         if (i < 0) continue;
+        if (lockCfg && touchesLockedSem(list[i], op, lockedSemsOf(lockCfg, list[i].class))) { results.push([op, { rejected: 'this semester is locked — the admin must unlock it first' }]); continue; }
         const r = applyStudentOp(list[i], op, principal);
         results.push([op, r]);
         if (!r.student) continue;
