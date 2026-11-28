@@ -646,12 +646,12 @@ function getScore(student, subject, year, sem){
   if(!bySubj) return null;
   const byYear = bySubj[year];
   if(!byYear) return null;
-  return byYear[sem] != null ? byYear[sem] : null;
+  return byYear[sem] != null ? Math.round(Number(byYear[sem])) : null; // totals are always whole numbers: a decimal total is rounded to the nearest whole number before it is graded or shown
 }
 function setScore(student, subject, year, sem, value){
   student.scores[subject] = student.scores[subject] || {};
   student.scores[subject][year] = student.scores[subject][year] || {};
-  student.scores[subject][year][sem] = value;
+  student.scores[subject][year][sem] = (value == null || value === '' || isNaN(Number(value))) ? value : Math.round(Number(value));
   recordScoreMeta(student, subject, year, sem);
 }
 function studentScoredYears(student, subject){
@@ -724,12 +724,12 @@ function wrapYearScores(flat, year){
 function getScore(student, subject, year, sem){
   const bySubj = student.scores[subject];
   const byYear = bySubj && bySubj[year];
-  return byYear ? byYear[sem] : undefined;
+  return (byYear && byYear[sem] != null) ? Math.round(Number(byYear[sem])) : undefined; // whole-number total (see above)
 }
 function setScore(student, subject, year, sem, value){
   student.scores[subject] = student.scores[subject] || {};
   student.scores[subject][year] = student.scores[subject][year] || {};
-  student.scores[subject][year][sem] = value;
+  student.scores[subject][year][sem] = (value == null || value === '' || isNaN(Number(value))) ? value : Math.round(Number(value));
   recordScoreMeta(student, subject, year, sem);
 }
 function recordScoreMeta(student, subject, year, sem){
@@ -3322,7 +3322,7 @@ function uploadBulkScores(){
         if(p.max !== state.assessmentOveralls[okey][p.key]) ownMax.push(`${modeLabelOf(p.key)} out of ${p.max}`);
       });
       const finalScore = recomputeFromComponents(student, subjKey, cls.year, sem, state.assessmentOveralls[okey]);
-      if(finalScore != null) setScore(student, subjKey, cls.year, sem, Math.round(finalScore * 10) / 10);
+      if(finalScore != null) setScore(student, subjKey, cls.year, sem, Math.round(finalScore));
       if(ownMax.length) differentOverall++;
       saved.push({ rowNo, ref:student.assRefId, name:fullName(student), cls:cls.name, area:student.learningArea, modes:pending.map(p=>modeLabelOf(p.key)) });
     }
@@ -3540,7 +3540,7 @@ function submitScore(id, subj, sem){
   if(input.value==='' || isNaN(v) || v<0 || v>100){ toast('Enter a valid score between 0 and 100.', true); return; }
   const s = findStudent(id);
   const year = document.getElementById('cs-year').value;
-  setScore(s, subj, year, sem, v);
+  setScore(s, subj, year, sem, Math.round(v));
   toast(`Score saved — ${fullName(s)} · ${subj} (${year}) · ${gradeFor(v).grade}`);
 }
 setTimeout(()=>{ if(document.getElementById('cs-area')) csRefreshClasses(); },0);
@@ -3693,8 +3693,8 @@ function correctMark(id, subj, sem, year){
 
   const recomputed = recomputeFromComponents(s, subj, year, sem, overalls);
   if(recomputed==null){ toast('Enter at least one assessment mode score.', true); return; }
-  setScore(s, subj, year, sem, Math.round(recomputed * 10) / 10);
-  toast(`Scores corrected for ${fullName(s)} (${year}) — new total ${Math.round(recomputed*10)/10}, ${gradeFor(recomputed).grade}.`);
+  setScore(s, subj, year, sem, Math.round(recomputed));
+  toast(`Scores corrected for ${fullName(s)} (${year}) — new total ${Math.round(recomputed)}, ${gradeFor(recomputed).grade}.`);
   suRefresh();
 }
 setTimeout(()=>{ if(document.getElementById('su-area')) suRefreshClasses(); },0);
