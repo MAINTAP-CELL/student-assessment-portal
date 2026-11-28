@@ -3781,7 +3781,7 @@ function trFilterPopulateStudents(){
   }
   const qEl = document.getElementById('tr-search');
   const q = qEl ? qEl.value.trim().toLowerCase() : '';
-  if(q) list = state.students.filter(s=> String(s.assRefId).toLowerCase().includes(q) || fullName(s).toLowerCase().includes(q));
+  if(q) list = list.filter(s=> String(s.assRefId).toLowerCase().includes(q) || fullName(s).toLowerCase().includes(q)); // search inside the selected area/class only
   list.sort((a,b)=>fullName(a).localeCompare(fullName(b)));
   const sel = document.getElementById('tr-select');
   const currentVal = sel ? sel.value : null;
@@ -4265,9 +4265,8 @@ function trmRefreshStudents(){
   const sel = document.getElementById('trm-student');
   const qEl = document.getElementById('trm-search');
   const q = qEl ? qEl.value.trim().toLowerCase() : '';
-  const list = q
-    ? state.students.filter(s=> String(s.assRefId).toLowerCase().includes(q) || fullName(s).toLowerCase().includes(q))
-    : state.students.filter(s=>s.class===clsName);
+  // the search only looks inside the selected class, so the same name in another class or learning area is not pulled in
+  const list = state.students.filter(s=>s.class===clsName && (!q || String(s.assRefId).toLowerCase().includes(q) || fullName(s).toLowerCase().includes(q)));
   sel.innerHTML = list.map(s=>`<option value="${s.id}">${fullName(s)} — ${s.assRefId}</option>`).join('') || `<option value="">— ${q?'no students match your search':'no students in this class'} —</option>`;
   renderTerminalReport();
 }
