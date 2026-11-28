@@ -225,7 +225,8 @@
   .save-status{ position:fixed; left:16px; bottom:14px; z-index:998; font-size:12px; font-weight:600; padding:6px 12px; border-radius:14px; background:#fff; border:1px solid var(--rule); box-shadow:var(--shadow); display:none; }
   .save-status.saving{ color:var(--slate); }
   .save-status.saved{ color:#1e7a3c; }
-  .save-status.error{ color:#b3141c; border-color:#e3a09a; background:#fdecea; }
+  .save-status.error{ color:#b3141c; border-color:#e3a09a; background:#fdecea; max-width:92vw; }
+  .save-status .retry-btn{ margin-left:8px; font:inherit; font-weight:700; color:#fff; background:#b3141c; border:0; border-radius:10px; padding:3px 10px; cursor:pointer; }
   .pill-graduated{ background:#e8eefc; color:#2a4a9c; }
   .toast{ pointer-events:none;
     position:fixed; top:20px; right:20px; z-index:999; background:var(--forest); color:#F5F1E2;
@@ -976,9 +977,23 @@ function setSaveStatus(kind, msg){
   let el = document.getElementById('save-status');
   if(!el){ el = document.createElement('div'); el.id = 'save-status'; document.body.appendChild(el); }
   el.className = 'save-status ' + kind;
-  el.textContent = kind==='saving' ? 'Saving…' + (msg ? ' ' + msg : '') : kind==='saved' ? 'All changes saved ✓' : '⚠ Not saved — ' + (msg || 'retrying…');
+  if(kind==='error'){
+    const n = pendingStudentCount();
+    el.innerHTML = '⚠ ' + (n.students ? n.students + ' student' + (n.students===1?'':'s') + ' not yet saved' : 'Changes not yet saved') + ' — ' + escUploadText(msg || 'retrying…') + ' <button class="retry-btn" onclick="retrySave()">Retry now</button>';
+  } else el.textContent = kind==='saving' ? 'Saving…' + (msg ? ' ' + msg : '') : 'All changes saved ✓';
   el.style.display = 'block';
   if(kind==='saved'){ clearTimeout(setSaveStatus._t); setSaveStatus._t = setTimeout(()=>{ el.style.display='none'; }, 2500); }
+}
+/* how many students (and other changes) are still waiting to be saved */
+function pendingStudentCount(){
+  const ch = computeChanges();
+  return ch ? { students: ch.remaining + ch.del.length, any:true } : { students:0, any:false };
+}
+function retrySave(){
+  if(!authToken || !state.currentUser) return;
+  if(syncBusy){ toast('Saving is already in progress…'); return; }
+  setSaveStatus('saving', '');
+  syncTick();
 }
 async function syncTick(){
   if(syncBusy || !authToken || !state.currentUser) return;
@@ -1017,8 +1032,8 @@ let lastActivity = Date.now();
 ['click','keydown','mousemove','touchstart'].forEach(ev=>document.addEventListener(ev,()=>{ lastActivity = Date.now(); },{passive:true}));
 setInterval(async ()=>{
   if(state.currentUser && Date.now()-lastActivity > IDLE_MINUTES*60000){
-    await doLogout();
-    document.getElementById('login-error').textContent = ''; // signed out quietly: no message on the sign-in page
+    const done = await doLogout(false, true); // postponed while changes are still unsaved
+    if(done !== false) document.getElementById('login-error').textContent = ''; // signed out quietly: no message on the sign-in page
   }
 }, 30000);
 try{ if(window.top !== window.self){ document.documentElement.style.display='none'; window.top.location = window.self.location; } }catch(e){ document.documentElement.style.display='none'; }
@@ -1162,11 +1177,31 @@ async function flushNow(){
   }
 }
 let loggingOut = false;
-async function doLogout(silent){
+function showUnsavedLogoutPrompt(){
+  const n = pendingStudentCount();
+  const what = n.students ? `<b>${n.students} student${n.students===1?'':'s'}</b>` : 'some changes';
+  openModal(`
+    <div class="modal-head"><h3 class="serif" style="color:var(--clay);">⚠ Changes not saved yet</h3><button class="modal-close" onclick="closeModal()">×</button></div>
+    <div class="modal-body"><div style="font-size:14px;line-height:1.6;">The server could not save ${what} yet. If you sign out now, ${n.students===1?'it':'they'} will be <b>lost</b>.<br/>Check your internet connection and try saving again.</div></div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" onclick="closeModal()">Stay signed in</button>
+      <button class="btn btn-ghost" style="color:var(--clay);" onclick="closeModal(); doLogout(true);">Sign out and lose them</button>
+      <button class="btn btn-primary" onclick="closeModal(); retrySave(); toast('Saving again… sign out once it shows All changes saved.');">Retry saving</button>
+    </div>`);
+}
+async function doLogout(silent, idle){
   if(loggingOut) return;
   loggingOut = true;
   try{
-    if(authToken && !silent){ await flushNow(); api('logout', {}).catch(()=>{}); }
+    if(authToken && !silent){
+      await flushNow();
+      if(computeChanges()){ // still unsaved after trying: do NOT drop the person's work silently
+        loggingOut = false;
+        if(!idle) showUnsavedLogoutPrompt();
+        return false; // an idle sign-out simply waits until the save succeeds
+      }
+      api('logout', {}).catch(()=>{});
+    }
     setToken(null);
     snap = null; serverRole = null;
     state.currentUser = null;
