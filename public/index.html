@@ -3387,7 +3387,7 @@ function uploadBulkScores(){
     }
     fileInput.value = '';
     };
-    if(pre.issues.length) showUploadPrecheck(pre, run, ()=>{ fileInput.value = ''; }); else run();
+    if(pre.table.length) showUploadPrecheck(pre, run, ()=>{ fileInput.value = ''; }); else run(); // the summary is always shown before anything is saved
   };
   reader.readAsArrayBuffer(file);
 }
@@ -4800,10 +4800,13 @@ function precheckScoreUpload(rows, headerIdx, cols, modeKey, subj, sem){
     Object.entries(g.modes).forEach(([k, m])=>{
       const sheetMax = [...m.sheetMax].sort((a,b)=>a-b);
       let note = '', bad = false;
-      if(m.over){ bad = true; note = `${m.over} mark(s) are bigger than their overall score (highest mark ${m.maxRaw}) — these rows will be rejected. Check the OverallScore column.`; }
+      if(m.over){ bad = true; note = `${m.n} rows, overall score ${sheetMax.length?sheetMax.join(' / '):(m.saved!=null?m.saved:'?')} but marks up to ${m.maxRaw} — ${m.over} mark(s) are bigger than the overall score and will be rejected. Check the OverallScore column.`; }
       else if(m.noMax){ bad = true; note = `${m.noMax} mark(s) have no overall score on the sheet and none saved — they will be rejected.`; }
+      else if(!m.noMax && !m.over && sheetMax.length===1 && m.saved == null) note = `${m.n} rows, overall score ${sheetMax[0]}, marks up to ${m.maxRaw}. This overall score will be saved for the class.`;
       else if(sheetMax.length && m.saved != null && !(sheetMax.length===1 && sheetMax[0]===m.saved)) note = `Sheet is out of ${sheetMax.join(' / ')}; the class default is ${m.saved}. These students will be graded out of the sheet's figure.`;
+      else if(sheetMax.length === 1 && m.saved != null) note = `${m.n} rows, overall score ${sheetMax[0]}, marks up to ${m.maxRaw}. Looks fine.`;
       else if(sheetMax.length > 1) note = `The sheet mixes different overall scores (${sheetMax.join(', ')}).`;
+      if(!note) note = `${m.n} rows, overall score ${m.saved!=null?m.saved:'?'}, marks up to ${m.maxRaw}. Looks fine.`;
       table.push({ cname, mode: modeLabel(k), n:m.n, maxRaw:m.maxRaw, over:m.over, sheetMax, saved:m.saved, note, bad });
       if(bad || (note && sheetMax.length>1)) issues.push(cname + ' / ' + k);
     });
