@@ -574,7 +574,7 @@
       <div class="nav-group-label">Student Assessment Portal</div>
       <div class="nav-item" data-view="dashboard" data-staff-only="1"><span class="dot"></span>Dashboard</div>
       <div class="nav-item" data-view="register" data-admin-only="1"><span class="dot"></span>Register Student</div>
-      <div class="nav-item" data-view="captureSubject" data-staff-only="1"><span class="dot"></span>Capture Assessment (Per Subject)</div>
+      <div class="nav-item" data-view="captureSubject" data-staff-only="1"><span class="dot"></span>Capture Assessment</div>
       <div class="nav-item" data-view="scoreUpdate" data-staff-only="1"><span class="dot"></span>Score Update</div>
       <div class="nav-item" data-view="manageStudents" data-admin-only="1"><span class="dot"></span>Manage Students</div>
       <div class="nav-item" data-view="assessRecords" data-admin-only="1"><span class="dot"></span>Assessment Records</div>
@@ -1233,7 +1233,7 @@ async function doLogout(silent, idle){
    NAV / ROUTER
    ============================================================ */
 const VIEW_TITLES = {
-  dashboard:'Dashboard', assessRecords:'Assessment Records', dataHealth:'Data Health Check', semesterLock:'Lock / Unlock Semester', register:'Register Student', captureSubject:'Capture Assessment — Per Subject',
+  dashboard:'Dashboard', assessRecords:'Assessment Records', dataHealth:'Data Health Check', semesterLock:'Lock / Unlock Semester', register:'Register Student', captureSubject:'Capture Assessment',
   captureStudent:'Capture Assessment — Per Student', scoreUpdate:'Score Update', manageStudents:'Manage Students',
   parentAccess:'Parent Portal Access',
   transcript:'Transcript / Statement of Results', schoolInfo:'Update School Info', addUser:'Add User',
@@ -3286,7 +3286,7 @@ RENDER.captureSubject = function(){
   const areaOpts = Object.keys(SUBJECT_POOL).filter(k=>k!=='CORE').map(a=>`<option value="${a}">${a}</option>`).join('');
   return `
     <div class="page-head">
-      <h1>Capture Assessment — Per Subject</h1>
+      <h1>Capture Assessment</h1>
       <p>Enter scores for all candidates registered for one subject, within the assessment year and semester.</p>
     </div>
     <div class="toolbar">
@@ -6457,7 +6457,7 @@ async function submitAddUser(){
     const r = await api('createUser', { name, email, phone: val('au-phone'), designation, password: pw, privileges: defaultPrivileges });
     state.users.push(r.user);
     if(snap) snap.users[r.user.id] = jj(stripUser(r.user));
-    toast('User successfully added.' + (designation==='Subject Teacher' ? ' Default access: Capture Assessment Per Subject and Score Update.' : ''));
+    toast('User successfully added.' + (designation==='Subject Teacher' ? ' Default access: Capture Assessment and Score Update.' : ''));
     navigate('manageUsers');
   }catch(e){ toast(e.message, true); }
 }
@@ -6589,7 +6589,7 @@ function openPrivilege(id){
       <div style="font-size:12px; color:var(--slate); margin-bottom:12px;">STUDENT ASSESSMENT PORTAL</div>
       ${PRIVILEGE_LIST.map(p=>`
         <label style="display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--rule); font-size:13.5px; cursor:pointer;">
-          <input type="checkbox" id="priv-${p.replace(/[^a-zA-Z]/g,'')}" ${u.privileges.includes(p)?'checked':''}/> ${p}
+          <input type="checkbox" id="priv-${p.replace(/[^a-zA-Z]/g,'')}" ${u.privileges.includes(p)?'checked':''}/> ${p.replace(' Per Subject','')}
         </label>`).join('')}
     </div>
     <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="savePrivilege('${id}')">Save</button></div>
