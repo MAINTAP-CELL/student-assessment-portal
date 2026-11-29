@@ -471,6 +471,8 @@
     body.print-portrait .sr-table-wrap th, body.print-portrait .sr-table-wrap td{ padding:1px 2px !important; }
     body.print-portrait .trm-table, body.print-portrait .trm-table th, body.print-portrait .trm-table td{ font-size:9px !important; }
     body.print-portrait .transcript, body.print-portrait .terminal-report, body.print-portrait .summary-report{ padding:10px 12px !important; }
+    /* Ranking prints with no page margin (hides the browser's website address); this gives every page its margin back */
+    body.print-no-url #rank-box .summary-report{ padding:10mm 10mm !important; border:none !important; -webkit-box-decoration-break:clone; box-decoration-break:clone; }
   }
 
   @media (max-width: 880px){
@@ -1315,7 +1317,12 @@ function confirmPrint(orientation){
     styleEl.id = 'dynamic-page-size';
     document.head.appendChild(styleEl);
   }
-  styleEl.textContent = `@page{ size: A4 ${orientation}; margin: 10mm; }`;
+  // Student Performance Ranking: no page margin, so the browser has no room to print its header/footer
+  // (page title, date and the website address); the spacing is put inside the report instead.
+  const noUrl = !!document.querySelector('#rank-box .summary-report');
+  styleEl.textContent = `@page{ size: A4 ${orientation}; margin: ${noUrl ? 0 : '10mm'}; }`;
+  document.body.classList.toggle('print-no-url', noUrl);
+  if(noUrl) window.addEventListener('afterprint', ()=> document.body.classList.remove('print-no-url'), { once:true });
   document.body.classList.remove('print-summary-fit');
   document.body.classList.toggle('print-portrait', orientation==='portrait');
   document.body.classList.toggle('print-landscape', orientation==='landscape');
