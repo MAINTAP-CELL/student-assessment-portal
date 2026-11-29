@@ -148,6 +148,34 @@ const sctx = mk({ ARKESEL_API_KEY: 'k', ARKESEL_SENDER: 'ASUOMSHS' }, async (url
 const sadm = (await call(sctx, { action: 'login', username: '0051606', password: 'Adm1n-Pass-xyz' })).body;
 r = await call(sctx, { action: 'sendSms', token: sadm.token, messages: [{ to: '233241234567', text: 'Hello A' }, { to: '233249999999', text: 'Hello B' }, { to: '0241', text: 'bad' }] });
 ck('sms sends via provider', r.body.sent === 2 && r.body.failed.length === 1 && calls.length === 2 && calls[0][0].includes('arkesel') && calls[0][2] === 'k' && calls[0][1].sender === 'ASUOMSHS', JSON.stringify(r.body));
+// whatsapp terminal report
+{
+  const pdf = Buffer.from('%PDF-1.4\n' + 'x'.repeat(400)).toString('base64');
+  ck('whatsapp: teacher refused', (await call(ctx, { action: 'sendWhatsAppReport', token: tch.token, to: '233241234567', pdf })).status === 403);
+  ck('whatsapp: status says not set up', (await call(ctx, { action: 'waStatus', token: adm.token })).body.configured === false);
+  ck('whatsapp: without keys explains', (await call(ctx, { action: 'sendWhatsAppReport', token: adm.token, to: '233241234567', pdf })).status === 503);
+  const wcalls = [];
+  const wctx = mk({ WHATSAPP_TOKEN: 'tok', WHATSAPP_PHONE_ID: '123', WHATSAPP_TEMPLATE: 'terminal_report' }, async (url, opt) => {
+    wcalls.push([url, opt]);
+    if (url.endsWith('/media')) return { ok: true, status: 200, json: async () => ({ id: 'MEDIA1' }) };
+    return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'wamid.1' }] }) };
+  });
+  const wadm = (await call(wctx, { action: 'login', username: '0051606', password: 'Adm1n-Pass-xyz' })).body;
+  ck('whatsapp: status configured', (await call(wctx, { action: 'waStatus', token: wadm.token })).body.configured === true);
+  ck('whatsapp: non-pdf refused', (await call(wctx, { action: 'sendWhatsAppReport', token: wadm.token, to: '233241234567', pdf: Buffer.from('hello'.repeat(40)).toString('base64') })).status === 400);
+  ck('whatsapp: bad number refused', (await call(wctx, { action: 'sendWhatsAppReport', token: wadm.token, to: '0241', pdf })).status === 400);
+  r = await call(wctx, { action: 'sendWhatsAppReport', token: wadm.token, to: '233241234567', pdf, filename: 'Ama Mensah - 2A1', parentName: 'Mr Mensah', studentName: 'Ama Mensah', term: 'Semester ONE 2025-2026' });
+  const sent = wcalls[1] && JSON.parse(wcalls[1][1].body);
+  ck('whatsapp: uploads then sends template with document', r.status === 200 && wcalls.length === 2 && wcalls[0][0].endsWith('/123/media') && wcalls[0][1].headers.authorization === 'Bearer tok'
+    && sent.to === '233241234567' && sent.template.name === 'terminal_report' && sent.template.components[0].parameters[0].document.id === 'MEDIA1'
+    && sent.template.components[0].parameters[0].document.filename === 'Ama Mensah - 2A1.pdf' && sent.template.components[1].parameters[2].text === 'Ama Mensah', JSON.stringify(r.body));
+  const fctx = mk({ WHATSAPP_TOKEN: 'tok', WHATSAPP_PHONE_ID: '123' }, async (url) => url.endsWith('/media')
+    ? { ok: true, status: 200, json: async () => ({ id: 'M2' }) }
+    : { ok: false, status: 400, json: async () => ({ error: { message: 'Re-engagement message' } }) });
+  const fadm = (await call(fctx, { action: 'login', username: '0051606', password: 'Adm1n-Pass-xyz' })).body;
+  r = await call(fctx, { action: 'sendWhatsAppReport', token: fadm.token, to: '233241234567', pdf });
+  ck('whatsapp: provider error passed back', r.status === 502 && /Re-engagement/.test(r.body.error), JSON.stringify(r.body));
+}
 // config safety
 ck('photos stripped from class lists, fetched separately', await (async () => { await call0(ctx, { action: 'save', token: adm.token, students: { upsert: [{ id: arts.id, set: { photo: 'data:image/png;base64,iVBORw0KGgo=' } }] } }); const a = await call0(ctx, { action: 'login', username: '0051606', password: 'Adm1n-Pass-xyz' }); const x = await call0(ctx, { action: 'students', token: a.body.token, shards: a.body.data.shards }); const row = x.body.students.find(s => s.id === arts.id); const p = await call0(ctx, { action: 'photos', token: a.body.token, ids: [arts.id] }); return row.photo === null && row.hasPhoto === true && p.body.photos[arts.id].startsWith('data:image/png'); })());
 ck('teacher cannot request other classes\' students', await (async () => { const x = await call0(ctx, { action: 'students', token: tch.token, shards: ['students/BUSINESS%201'] }); return x.body.students.length === 0; })());

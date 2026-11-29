@@ -392,6 +392,11 @@
   .sr-table-wrap tbody tr:nth-child(even) td{ background:#F7F7F7; }
   .sr-table-wrap tbody tr:hover td{ background:#EAF1FB; }
 
+  .btn-wa{ background:#1fa855; color:#fff; border-color:#1fa855; }
+  .btn-wa:hover{ background:#178a45; }
+  .btn-wa[disabled]{ opacity:.45; cursor:not-allowed; }
+  .wa-st{ font-size:11.5px; white-space:nowrap; }
+  .wa-st.ok{ color:#1a7f3c; font-weight:600; } .wa-st.bad{ color:#b3141c; } .wa-st.busy{ color:#9a6a00; }
   .terminal-report{ background:#fff; border:1px solid var(--rule); border-radius:4px; padding:22px 26px 30px; font-family:'IBM Plex Sans', sans-serif; color:#111; font-size:12px; position:relative; overflow:hidden; }
   .trm-watermark{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center; pointer-events:none; z-index:0; }
   .trm-watermark img{ width:58%; max-width:420px; opacity:.13; transform:rotate(-30deg); }
@@ -2389,6 +2394,7 @@ RENDER.parentAccess = function(){
       <div class="field search"><label>Search</label><input id="pa-search" oninput="renderParentAccessTable()" placeholder="Name or Ref ID…"/></div>
       <button class="btn btn-gold" onclick="downloadParentContacts()">⬇ Download Parent Contacts (Excel)</button>
       <button class="btn btn-primary" onclick="openBulkMessage()">✉ Bulk Message</button>
+      <button class="btn btn-wa" onclick="openWaBulk()">🟢 Send Terminal Reports (WhatsApp)</button>
     </div>
     <div style="display:flex; gap:10px; margin:-6px 0 16px;">
       <button class="btn btn-primary btn-sm" onclick="bulkSetParentAccess(true)">Enable access for filtered students</button>
@@ -2441,7 +2447,7 @@ function renderParentAccessTable(){
   box.innerHTML = `
     <table><thead><tr>
       <th>Candidate</th><th>Ass't Ref ID</th><th>Class</th><th>Department</th><th>Parent Login (DOB)</th>
-      <th>Scores Captured (${sem==='s1'?'Sem 1':'Sem 2'})</th><th>Login Access</th><th>Transcript</th><th>Terminal Report</th><th>Action</th>
+      <th>Scores Captured (${sem==='s1'?'Sem 1':'Sem 2'})</th><th>Login Access</th><th>Transcript</th><th>Terminal Report</th><th>Action</th><th>Report to Parent</th>
     </tr></thead><tbody>
     ${list.map(s=>{
       const pa = s.parentAccess = s.parentAccess || { enabled:true, transcriptEnabled:true, terminalReportEnabled:true };
@@ -2460,6 +2466,7 @@ function renderParentAccessTable(){
         <td><button class="btn ${trOn?'btn-ghost':'btn-gold'} btn-sm" onclick="toggleDocAccess('${s.id}','transcriptEnabled')">${trOn?'Disable':'Enable'}</button></td>
         <td><button class="btn ${termOn?'btn-ghost':'btn-gold'} btn-sm" onclick="toggleDocAccess('${s.id}','terminalReportEnabled')">${termOn?'Disable':'Enable'}</button></td>
         <td><button class="btn ${on?'btn-ghost':'btn-gold'} btn-sm" onclick="toggleParentAccess('${s.id}')">${on?'Disable Login':'Enable Login'}</button></td>
+        <td><button class="btn btn-wa btn-sm" ${bmPhone(s.phone)?'':'disabled title="No parent phone number"'} onclick="openWaSingle('${s.id}')">WhatsApp PDF</button></td>
       </tr>`;
     }).join('')}
     </tbody></table>
@@ -2605,6 +2612,352 @@ function bmEnableAll(){
   off.forEach(st=>{ st.parentAccess = Object.assign({ transcriptEnabled:true, terminalReportEnabled:true }, st.parentAccess, { enabled:true }); });
   bmRefresh(); renderParentAccessTable();
   toast(`Access switched on for ${off.length} student(s).`);
+}
+
+/* ---------------- Terminal Report PDF to parents via WhatsApp (single and bulk) ----------------
+   Two ways to deliver:
+   1) Automatic — the server sends the PDF through the WhatsApp Business (Cloud) API (needs WHATSAPP_TOKEN and
+      WHATSAPP_PHONE_ID in the server settings; see CLOUDFLARE-SETUP.md).
+   2) Free / manual — on a phone the PDF is shared straight into WhatsApp; on a computer the PDF is downloaded and
+      the parent's WhatsApp chat opens with the message typed, ready for the file to be attached. */
+const WA_CAPTION_DEFAULT = "Dear {parent}, please find attached {student}'s Terminal Report for {term} ({class}).\n- Asuom Senior High School";
+const waState = { caption: WA_CAPTION_DEFAULT, status: null, items: [], sem: 's1', running: false, stop: false, queue: [], step: 0, stepToken: 0, single: null };
+const waEsc = escUploadText;
+
+function waLoadScript(src, test){
+  return new Promise((res, rej)=>{
+    if(test()) return res();
+    const el = document.createElement('script');
+    el.src = src;
+    el.onload = ()=> test() ? res() : rej(new Error('PDF tools did not load.'));
+    el.onerror = ()=> rej(new Error('Could not load the PDF tools — check your internet connection.'));
+    document.head.appendChild(el);
+  });
+}
+async function ensurePdfLibs(){
+  await waLoadScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js', ()=> typeof window.html2canvas === 'function');
+  await waLoadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js', ()=> !!(window.jspdf && window.jspdf.jsPDF));
+}
+function waSem(){ const e = document.getElementById('pa-sem'); return e ? e.value : 's1'; }
+function waTermInfo(st, sem){
+  const cls = state.classes.find(c=>c.name===st.class);
+  const ts = state.classTermSettings[st.class] || {};
+  return { year: cls ? cls.year : 'Year 1', term: `Semester ${sem==='s2' ? 'TWO (2)' : 'ONE (1)'}${ts.academicYear ? ', ' + ts.academicYear : ''}` };
+}
+function waParent(st){ return st.guardianName && st.guardianName!=='—' ? st.guardianName : 'Parent/Guardian'; }
+function waFileName(st){ return (`${fullName(st)} - ${st.class}`).replace(/[\\/:*?"<>|]+/g, '-').trim() + '.pdf'; }
+function waCaption(st, sem){
+  const map = { parent: waParent(st), student: fullName(st), term: waTermInfo(st, sem).term, class: st.class };
+  return waState.caption.replace(/\{(parent|student|term|class)\}/g, (_, k)=> map[k]);
+}
+function waProblem(st){
+  if(!bmPhone(st.phone)) return 'No parent phone number';
+  if(st.parentAccess && st.parentAccess.terminalReportEnabled === false) return 'Terminal Report is switched off';
+  return '';
+}
+/* Draws the same SHS Terminal Report used on screen/print and turns it into an A4 PDF file (Blob) */
+async function makeTerminalReportPdf(st, sem){
+  const { year } = waTermInfo(st, sem);
+  const html = buildTerminalReportHTML(st, st.class, sem, year, computeClassSummary(st.class, year, sem));
+  if(!html) throw new Error(`No scores captured yet (${year}, ${sem==='s2' ? '2nd' : '1st'} semester)`);
+  await ensurePdfLibs();
+  const host = document.createElement('div');
+  host.style.cssText = 'position:absolute; left:-12000px; top:0; width:794px; background:#fff;';
+  host.innerHTML = html;
+  document.body.appendChild(host);
+  try{
+    try{ if(document.fonts && document.fonts.ready) await document.fonts.ready; }catch(e){}
+    await Promise.all([...host.querySelectorAll('img')].map(im=> im.complete ? 0 : new Promise(r=>{ im.onload = im.onerror = r; })));
+    const el = host.querySelector('.terminal-report') || host.firstElementChild || host;
+    el.style.padding = '12px 16px 14px';         // same compact spacing as the printed A4 copy
+    const canvas = await window.html2canvas(el, { scale: 2, backgroundColor: '#ffffff', logging: false, useCORS: true });
+    const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
+    const M = 8, W = 210 - 2*M, H = 297 - 2*M;
+    const fullH = canvas.height * W / canvas.width;
+    if(fullH <= H * 1.6){                        // one A4 page, like the printed report (scaled to fit)
+      const h = Math.min(fullH, H), w = canvas.width * h / canvas.height;
+      pdf.addImage(canvas.toDataURL('image/jpeg', 0.9), 'JPEG', (210 - w) / 2, M, w, h);
+    } else {                                     // very long report: split over A4 pages
+      const per = Math.floor(canvas.width * H / W);
+      for(let y = 0, p = 0; y < canvas.height; y += per, p++){
+        const sh = Math.min(per, canvas.height - y);
+        const c = document.createElement('canvas'); c.width = canvas.width; c.height = sh;
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, sh);
+        g.drawImage(canvas, 0, y, canvas.width, sh, 0, 0, canvas.width, sh);
+        if(p) pdf.addPage();
+        pdf.addImage(c.toDataURL('image/jpeg', 0.9), 'JPEG', M, M, W, sh * W / canvas.width);
+      }
+    }
+    pdf.setProperties({ title: waFileName(st).replace(/\.pdf$/, ''), subject: 'SHS Terminal Report', author: (state.school && state.school.name) || 'Asuom Senior High School', creator: 'Powered by: VISION TECH' });
+    return pdf.output('blob');
+  } finally { host.remove(); }
+}
+function waBlobToBase64(blob){ return new Promise((res, rej)=>{ const r = new FileReader(); r.onload = ()=> res(String(r.result).split(',')[1]); r.onerror = ()=> rej(new Error('Could not read the PDF.')); r.readAsDataURL(blob); }); }
+function waDownload(blob, name){ const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=> URL.revokeObjectURL(u), 5000); }
+function waCanShareFile(){ try{ return !!(navigator.share && navigator.canShare && navigator.canShare({ files: [new File([new Blob(['%PDF-'])], 'r.pdf', { type: 'application/pdf' })] })); }catch(e){ return false; } }
+async function waCheckStatus(){
+  if(waState.status && !waState.status.error) return waState.status;
+  try{ waState.status = await api('waStatus', {}); }catch(e){ waState.status = { configured: false, error: e.message }; }
+  return waState.status;
+}
+async function waSendAuto(st, sem, blob){
+  return api('sendWhatsAppReport', { to: bmPhone(st.phone), pdf: await waBlobToBase64(blob), filename: waFileName(st).replace(/\.pdf$/, ''),
+    parentName: waParent(st), studentName: fullName(st), term: waTermInfo(st, sem).term, caption: waCaption(st, sem) });
+}
+/* Free route. Must run straight from a button click (no waiting first) so the browser allows the share / new tab. */
+function waShareOrOpen(st, sem, blob, mode){
+  const name = waFileName(st), text = waCaption(st, sem);
+  if(mode === 'share'){
+    const file = new File([blob], name, { type: 'application/pdf' });
+    return navigator.share({ files: [file], text, title: name }).then(()=> true, e=>{
+      if(!(e && e.name === 'AbortError')) toast('Sharing is not available here — use "Download PDF + open chat".', true);
+      return false;
+    });
+  }
+  waDownload(blob, name);
+  window.open(`https://wa.me/${bmPhone(st.phone)}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  return Promise.resolve(true);
+}
+function waAutoNote(s){
+  if(s.configured) return `<span style="color:#1a7f3c;">✓ Automatic sending is set up${s.template ? ' (approved template)' : ''}.</span>`;
+  return `<span style="color:#9a6a00;">Automatic sending is not set up on the server yet — use the free buttons below, or ask for the WhatsApp Business API to be connected (see the setup guide).</span>`;
+}
+
+/* ---- single parent ---- */
+async function openWaSingle(id){
+  const st = findStudent(id); if(!st) return;
+  const sem = waSem(), prob = waProblem(st);
+  if(prob){ toast(`${fullName(st)}: ${prob}.`, true); return; }
+  waState.single = { id, sem, blob: null };
+  const canShare = waCanShareFile();
+  openModal(`
+    <div class="modal-head"><h3 class="serif">Send Terminal Report on WhatsApp</h3><button class="modal-close" onclick="closeModal()">×</button></div>
+    <div class="modal-body">
+      <table style="width:100%; margin-bottom:12px; font-size:13px;"><tbody>
+        <tr><td style="width:150px; color:var(--slate);">Student</td><td><b>${waEsc(fullName(st))}</b> — ${waEsc(st.class)}</td></tr>
+        <tr><td style="color:var(--slate);">Parent / Guardian</td><td>${waEsc(waParent(st))}</td></tr>
+        <tr><td style="color:var(--slate);">WhatsApp number</td><td class="mono">+${bmPhone(st.phone)}</td></tr>
+        <tr><td style="color:var(--slate);">Report</td><td>${waEsc(waTermInfo(st, sem).term)}</td></tr>
+        <tr><td style="color:var(--slate);">File</td><td>${waEsc(waFileName(st))}</td></tr>
+      </tbody></table>
+      <div class="field"><label>Message sent with the PDF</label>
+        <textarea id="wa1-text" rows="3" oninput="waState.caption=this.value">${waEsc(waState.caption)}</textarea>
+        <div style="font-size:11.5px; color:var(--slate); margin-top:5px;">Fills in: {parent} {student} {term} {class}</div>
+      </div>
+      <div id="wa1-status" class="wa-st busy" style="margin-bottom:10px;">Preparing the PDF…</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-wa btn-sm wa1-b" disabled id="wa1-auto" onclick="waSingleAction('auto')">🟢 Send automatically</button>
+        ${canShare ? `<button class="btn btn-primary btn-sm wa1-b" disabled onclick="waSingleAction('share')">📤 Share PDF to WhatsApp</button>` : ''}
+        <button class="btn btn-gold btn-sm wa1-b" disabled onclick="waSingleAction('open')">⬇ Download PDF + open chat</button>
+        <button class="btn btn-ghost btn-sm wa1-b" disabled onclick="waSingleAction('download')">Download PDF only</button>
+      </div>
+      <div id="wa1-note" style="font-size:11.5px; margin-top:10px;"></div>
+      <div style="font-size:11.5px; color:var(--slate); margin-top:6px;">${canShare ? '<b>Share PDF</b> opens WhatsApp on this phone — choose the parent and send.' : '<b>Download PDF + open chat</b> saves the PDF and opens the parent\'s WhatsApp chat with the message typed — attach the saved PDF (📎) and send.'}</div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Close</button></div>
+  `);
+  const statusP = waCheckStatus();
+  try{
+    const blob = await makeTerminalReportPdf(st, sem);
+    if(!waState.single || waState.single.id !== id) return;
+    waState.single.blob = blob;
+    const el = document.getElementById('wa1-status'); if(!el) return;
+    el.className = 'wa-st ok'; el.textContent = `PDF ready (${Math.max(1, Math.round(blob.size / 1024))} KB).`;
+    document.querySelectorAll('.wa1-b').forEach(b=> b.disabled = false);
+  }catch(e){
+    const el = document.getElementById('wa1-status'); if(el){ el.className = 'wa-st bad'; el.textContent = e.message; }
+  }
+  const s = await statusP;
+  const note = document.getElementById('wa1-note'); if(note) note.innerHTML = waAutoNote(s);
+  const ab = document.getElementById('wa1-auto'); if(ab && !s.configured) ab.disabled = true;
+}
+function waSingleAction(mode){
+  const w = waState.single; if(!w || !w.blob) return;
+  const st = findStudent(w.id), el = document.getElementById('wa1-status');
+  if(mode === 'download'){ waDownload(w.blob, waFileName(st)); return; }
+  if(mode === 'auto'){
+    if(!confirm(`Send ${fullName(st)}'s terminal report to +${bmPhone(st.phone)} on WhatsApp now?`)) return;
+    el.className = 'wa-st busy'; el.textContent = 'Sending…';
+    waSendAuto(st, w.sem, w.blob).then(()=>{ el.className = 'wa-st ok'; el.textContent = 'Sent on WhatsApp ✓'; toast(`Terminal report sent to ${waParent(st)}.`); },
+      e=>{ el.className = 'wa-st bad'; el.textContent = 'Not sent — ' + e.message; });
+    return;
+  }
+  waShareOrOpen(st, w.sem, w.blob, mode).then(okk=>{ if(okk && el){ el.className = 'wa-st ok'; el.textContent = mode === 'share' ? 'Shared ✓' : 'PDF downloaded and chat opened — attach the PDF and send.'; } });
+}
+
+/* ---- bulk: every student in the current filter ---- */
+function openWaBulk(){
+  const sem = waSem(), all = parentAccessFilterList();
+  if(!all.length){ toast('No students match the current filter.', true); return; }
+  const cache = {};
+  waState.sem = sem; waState.stop = false; waState.running = false; waState.queue = []; waState.step = 0;
+  waState.items = all.map(st=>{
+    let problem = waProblem(st);
+    if(!problem){
+      const { year } = waTermInfo(st, sem), k = st.class + '|' + year;
+      const d = cache[k] || (cache[k] = computeClassSummary(st.class, year, sem));
+      const row = d && d.rows ? d.rows.find(r=> r.student.id === st.id) : null;
+      if(!row || !row.subjData.some(x=> x.score != null)) problem = 'No scores captured yet';
+    }
+    return { id: st.id, problem, status: problem ? 'skip' : '', msg: problem, blob: null };
+  });
+  const semTxt = sem === 's2' ? 'Semester TWO (2)' : 'Semester ONE (1)';
+  openModal(`
+    <div class="modal-head"><h3 class="serif">Send Terminal Reports on WhatsApp — ${semTxt}</h3><button class="modal-close" onclick="waState.stop=true; closeModal()">×</button></div>
+    <div class="modal-body">
+      <div id="wab-summary" style="font-size:12.5px; margin-bottom:10px;"></div>
+      <div class="field"><label>Message sent with each PDF</label>
+        <textarea id="wab-text" rows="3" oninput="waState.caption=this.value">${waEsc(waState.caption)}</textarea>
+        <div style="font-size:11.5px; color:var(--slate); margin-top:5px;">Fills in for each student: {parent} {student} {term} {class}. Each PDF is named student name + class.</div>
+      </div>
+      <div style="border:1px solid var(--rule); border-radius:6px; padding:10px 12px; margin-bottom:10px;">
+        <div style="font-weight:600; font-size:13px; margin-bottom:6px;">Automatic — WhatsApp Business API</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <button class="btn btn-wa btn-sm" id="wab-auto" onclick="waBulkAuto()" disabled>🟢 Send all automatically</button>
+          <button class="btn btn-ghost btn-sm" id="wab-stop" onclick="waState.stop=true" style="display:none;">Stop</button>
+          <span id="wab-note" style="font-size:11.5px;">Checking…</span>
+        </div>
+      </div>
+      <div style="border:1px solid var(--rule); border-radius:6px; padding:10px 12px; margin-bottom:10px;">
+        <div style="font-weight:600; font-size:13px; margin-bottom:6px;">Free — from this device</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-primary btn-sm" onclick="waStepStart()">▶ Send one by one</button>
+          <button class="btn btn-gold btn-sm" id="wab-zip" onclick="waBulkZip()">⬇ Download all PDFs (ZIP)</button>
+        </div>
+        <div id="wab-step" style="margin-top:10px;"></div>
+      </div>
+      <div style="max-height:280px; overflow:auto; border:1px solid var(--rule); border-radius:6px;"><table style="width:100%;"><thead><tr><th>Parent</th><th>WhatsApp</th><th>Student</th><th>Class</th><th>Status</th></tr></thead><tbody id="wab-list"></tbody></table></div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="waState.stop=true; closeModal()">Close</button></div>
+  `);
+  const mi = document.getElementById('modal-inner'); if(mi) mi.style.maxWidth = '900px';
+  document.getElementById('wab-list').innerHTML = waState.items.map(it=>{
+    const st = findStudent(it.id), ph = bmPhone(st.phone);
+    return `<tr><td>${waEsc(waParent(st))}</td><td class="mono">${ph ? '+' + ph : '—'}</td><td>${waEsc(fullName(st))}</td><td>${waEsc(st.class)}</td><td id="wab-r-${it.id}"></td></tr>`;
+  }).join('');
+  waState.items.forEach(waBulkRow);
+  waBulkSummary();
+  waCheckStatus().then(s=>{
+    const n = document.getElementById('wab-note'); if(n) n.innerHTML = waAutoNote(s);
+    const b = document.getElementById('wab-auto'); if(b) b.disabled = !s.configured;
+  });
+}
+function waBulkRow(it){
+  const td = document.getElementById('wab-r-' + it.id); if(!td) return;
+  const cls = { sent: 'ok', opened: 'ok', failed: 'bad', skip: 'bad', busy: 'busy' }[it.status] || '';
+  td.innerHTML = `<span class="wa-st ${cls}">${waEsc(it.msg || 'Ready')}</span>`;
+}
+function waBulkSummary(){
+  const el = document.getElementById('wab-summary'); if(!el) return;
+  const it = waState.items, ready = it.filter(i=>!i.problem).length, sent = it.filter(i=> i.status === 'sent').length;
+  const noPhone = it.filter(i=> i.problem === 'No parent phone number').length, off = it.filter(i=> i.problem === 'Terminal Report is switched off').length, noScore = it.filter(i=> i.problem === 'No scores captured yet').length;
+  el.innerHTML = `<b>${ready}</b> report(s) ready to send` + (sent ? ` · <span style="color:#1a7f3c;"><b>${sent}</b> sent</span>` : '') +
+    (noPhone ? ` · <span style="color:#b3141c;">${noPhone} without a phone number</span>` : '') +
+    (off ? ` · <span style="color:#b3141c;">${off} with Terminal Report switched off</span>` : '') +
+    (noScore ? ` · <span style="color:#b3141c;">${noScore} without scores</span>` : '');
+}
+async function waBulkAuto(){
+  const s = await waCheckStatus();
+  if(!s.configured){ toast('Automatic WhatsApp sending is not set up on the server yet.', true); return; }
+  const todo = waState.items.filter(i=> !i.problem && i.status !== 'sent');
+  if(!todo.length){ toast('Nothing left to send.', true); return; }
+  if(!confirm(`Send ${todo.length} terminal report(s) on WhatsApp now?\n\nEach parent receives their own child's report as a PDF.`)) return;
+  waState.running = true; waState.stop = false;
+  const auto = document.getElementById('wab-auto'), stop = document.getElementById('wab-stop');
+  if(auto) auto.disabled = true; if(stop) stop.style.display = '';
+  let sent = 0, failed = 0;
+  for(const it of todo){
+    if(waState.stop || !document.getElementById('wab-list')) break;
+    const st = findStudent(it.id);
+    it.status = 'busy'; it.msg = 'Preparing PDF…'; waBulkRow(it);
+    try{
+      const blob = it.blob || await makeTerminalReportPdf(st, waState.sem);
+      it.msg = 'Sending…'; waBulkRow(it);
+      await waSendAuto(st, waState.sem, blob);
+      it.status = 'sent'; it.msg = 'Sent ✓'; it.blob = null; sent++;
+    }catch(e){
+      it.status = 'failed'; it.msg = 'Not sent — ' + e.message; failed++;
+      if(e.status === 401 || e.network) { waBulkRow(it); break; }
+    }
+    waBulkRow(it); waBulkSummary();
+  }
+  waState.running = false;
+  if(auto) auto.disabled = false; if(stop) stop.style.display = 'none';
+  waBulkSummary();
+  toast(`WhatsApp: ${sent} sent` + (failed ? `, ${failed} not sent (see the Status column).` : '.'), failed > 0);
+}
+/* One by one from this device: each PDF is prepared ahead, so the Share / open-chat click works straight away */
+function waStepStart(){
+  waState.queue = waState.items.filter(i=> !i.problem && i.status !== 'sent').map(i=> i.id);
+  waState.step = 0;
+  if(!waState.queue.length){ toast('Nothing left to send.', true); return; }
+  waStepShow();
+}
+async function waStepShow(){
+  const box = document.getElementById('wab-step'); if(!box) return;
+  if(waState.step >= waState.queue.length){ box.innerHTML = `<div class="wa-st ok">All done — ${waState.queue.length} parent(s) covered.</div>`; return; }
+  const id = waState.queue[waState.step], it = waState.items.find(i=> i.id === id), st = findStudent(id);
+  const canShare = waCanShareFile(), token = ++waState.stepToken;
+  box.innerHTML = `
+    <div style="background:var(--paper); border-radius:6px; padding:10px 12px;">
+      <div style="font-size:12px; color:var(--slate);">${waState.step + 1} of ${waState.queue.length}</div>
+      <div style="font-size:13.5px; margin:3px 0 8px;"><b>${waEsc(waParent(st))}</b> · <span class="mono">+${bmPhone(st.phone)}</span> · ${waEsc(fullName(st))} (${waEsc(st.class)})</div>
+      <div id="wab-step-st" class="wa-st busy" style="margin-bottom:8px;">Preparing the PDF…</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        ${canShare ? `<button class="btn btn-wa btn-sm wab-sb" disabled onclick="waStepAction('share')">📤 Share PDF to WhatsApp</button>` : ''}
+        <button class="btn ${canShare ? 'btn-gold' : 'btn-wa'} btn-sm wab-sb" disabled onclick="waStepAction('open')">⬇ Download PDF + open chat</button>
+        <button class="btn btn-primary btn-sm" onclick="waStepAction('next')">Sent ✓ — Next</button>
+        <button class="btn btn-ghost btn-sm" onclick="waStepAction('skip')">Skip</button>
+      </div>
+    </div>`;
+  try{
+    it.blob = it.blob || await makeTerminalReportPdf(st, waState.sem);
+    if(token !== waState.stepToken) return;
+    const s = document.getElementById('wab-step-st'); if(s){ s.className = 'wa-st ok'; s.textContent = `PDF ready (${Math.max(1, Math.round(it.blob.size / 1024))} KB).`; }
+    document.querySelectorAll('.wab-sb').forEach(b=> b.disabled = false);
+  }catch(e){
+    if(token !== waState.stepToken) return;
+    const s = document.getElementById('wab-step-st'); if(s){ s.className = 'wa-st bad'; s.textContent = e.message; }
+    it.status = 'failed'; it.msg = e.message; waBulkRow(it);
+  }
+}
+function waStepAction(mode){
+  const id = waState.queue[waState.step], it = waState.items.find(i=> i.id === id); if(!it) return;
+  const st = findStudent(id);
+  if(mode === 'skip'){ waState.step++; waStepShow(); return; }
+  if(mode === 'next'){ it.status = 'sent'; it.msg = 'Sent ✓ (from this device)'; it.blob = null; waBulkRow(it); waBulkSummary(); waState.step++; waStepShow(); return; }
+  if(!it.blob) return;
+  waShareOrOpen(st, waState.sem, it.blob, mode).then(okk=>{
+    if(!okk) return;
+    if(mode === 'share'){ it.status = 'sent'; it.msg = 'Shared ✓'; it.blob = null; waBulkRow(it); waBulkSummary(); waState.step++; waStepShow(); }
+    else { it.status = 'opened'; it.msg = 'Chat opened — attach the PDF and send'; waBulkRow(it); }
+  });
+}
+async function waBulkZip(){
+  if(typeof JSZip === 'undefined'){ toast('ZIP tool failed to load — check your connection.', true); return; }
+  const list = waState.items.filter(i=> !i.problem);
+  if(!list.length){ toast('No reports ready.', true); return; }
+  const btn = document.getElementById('wab-zip'); if(btn) btn.disabled = true;
+  const zip = new JSZip(), rows = [['WhatsApp number','Parent','Student','Class','PDF file','Message']];
+  let done = 0, firstSt = null;
+  try{
+    for(const it of list){
+      if(!document.getElementById('wab-list')) return;
+      const st = findStudent(it.id); firstSt = firstSt || st;
+      if(btn) btn.textContent = `Preparing ${++done} of ${list.length}…`;
+      try{
+        const blob = it.blob || await makeTerminalReportPdf(st, waState.sem);
+        zip.file(waFileName(st), blob);
+        rows.push(['+' + bmPhone(st.phone), waParent(st), fullName(st), st.class, waFileName(st), waCaption(st, waState.sem)]);
+      }catch(e){ it.status = 'failed'; it.msg = e.message; waBulkRow(it); }
+    }
+    const csv = rows.map(r=> r.map(v=> '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\r\n') + '\r\n\r\n"Powered by: VISION TECH"\r\n';
+    zip.file('WhatsApp send list.csv', '﻿' + csv);
+    const out = await zip.generateAsync({ type: 'blob' });
+    const term = firstSt ? waTermInfo(firstSt, waState.sem).term.replace(/[\\/:*?"<>|,]+/g, ' ').replace(/\s+/g, ' ').trim() : 'Terminal Reports';
+    waDownload(out, `Terminal Reports - ${term}.zip`);
+    toast(`Downloaded ${rows.length - 1} terminal report PDF(s).`);
+  } finally { if(btn){ btn.disabled = false; btn.textContent = '⬇ Download all PDFs (ZIP)'; } }
 }
 
 function toggleParentAccess(id){
@@ -5003,7 +5356,7 @@ const MANUAL_DESCRIPTIONS = {
   assessRecords: 'Admin only. Shows the captured scores of every student offering a subject. Choose the Year of Exam, the Semester, the Mode of Assessment (or Overall Score) and the Subject, then click Submit. Use the Auto Search box to find a student by name, ID or class; students whose score is missing show Not captured.',
   scoreUpdate: 'Correct a previously captured score for a specific class, subject and semester without repeating the whole capture flow.',
   manageStudents: 'Browse, filter (by year, learning area and class), edit, drop subjects for, transfer, or progress students to their next class, repeat or delete a student, and download an Excel sheet of all student data for a selected class. Also where bio-data, house, boarding status, gender and photo are edited after registration.',
-  parentAccess: 'Switch a parent/guardian\'s portal sign-in on or off per student, and see at a glance whether scores exist yet for the selected semester before enabling access. Also has Download Parent Contacts and Bulk Message, which prepares each parent\'s login details (website, username, password) as WhatsApp/SMS links or an Excel sheet for a bulk-SMS service.',
+  parentAccess: 'Switch a parent/guardian\'s portal sign-in on or off per student, and see at a glance whether scores exist yet for the selected semester before enabling access. Also has Download Parent Contacts and Bulk Message, which prepares each parent\'s login details (website, username, password) as WhatsApp/SMS links or an Excel sheet for a bulk-SMS service. Send Terminal Reports (WhatsApp) — and the WhatsApp PDF button on each row — turns each student\'s terminal report for the chosen semester into a PDF and sends it to the parent on WhatsApp: automatically through the WhatsApp Business API when the server is set up, or for free from this device (share on a phone, or download + open the parent\'s chat), or as one ZIP of all PDFs.',
   transcript: 'Generate a candidate\'s official WASSCE-style transcript — subjects, GPA, grades and a qualitative assessment — for any semester on record.',
   classSummary: 'A full class results sheet: every student\'s per-subject score, grade and subject position, plus totals, overall position and aggregate — the same format as the school\'s official Summary Report.',
   terminalReport: 'An individual end-of-term report card per student, matching the school\'s SHS Terminal Report — average marks, position, subject grades and remarks, house, attendance and signed staff remarks.',

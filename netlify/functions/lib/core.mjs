@@ -595,6 +595,66 @@ async function sendSms(ctx, principal, b) {
   return ok({ sent: sent.length, failed, token: issue(ctx, principal) });
 }
 
+/* ---------------------------------------------------------------- WhatsApp (terminal report PDF to parents) */
+// Uses the official WhatsApp Business Cloud API (Meta). Server settings:
+//   WHATSAPP_TOKEN            permanent access token (System User token)
+//   WHATSAPP_PHONE_ID         the "Phone number ID" of the school's WhatsApp Business number
+//   WHATSAPP_TEMPLATE         (recommended) name of an approved template with a DOCUMENT header and 3 body
+//                             variables: {{1}} parent, {{2}} term, {{3}} student. Without a template WhatsApp only
+//                             delivers to parents who have messaged the school number in the last 24 hours.
+//   WHATSAPP_TEMPLATE_LANG    template language code (default en)
+const WA_VERSION = 'v21.0';
+const waConfigured = (env) => !!(env.WHATSAPP_TOKEN && env.WHATSAPP_PHONE_ID);
+function waStatus(ctx, principal) {
+  if (principal.role !== 'admin') return err(403, 'Only the administrator can send reports.');
+  return ok({ configured: waConfigured(ctx.env), template: !!ctx.env.WHATSAPP_TEMPLATE, token: issue(ctx, principal) });
+}
+async function sendWhatsAppReport(ctx, principal, b) {
+  if (principal.role !== 'admin') return err(403, 'Only the administrator can send reports.');
+  const env = ctx.env;
+  if (!waConfigured(env)) return err(503, 'Automatic WhatsApp sending is not set up yet. Add WHATSAPP_TOKEN and WHATSAPP_PHONE_ID in the server settings, or use "Share / Download + open chat" instead.');
+  const to = String(b.to || '').replace(/\D/g, '');
+  if (!/^\d{11,15}$/.test(to)) return err(400, 'The parent phone number is not valid.');
+  const b64 = String(b.pdf || '');
+  if (!b64 || b64.length > 4_000_000) return err(400, 'The report file is missing or too large.');
+  const bytes = Buffer.from(b64, 'base64');
+  if (bytes.length < 100 || bytes.subarray(0, 5).toString('latin1') !== '%PDF-') return err(400, 'The report file is not a PDF.');
+  const clean = (s, n) => String(s || '').replace(/[\r\n\t]+/g, ' ').replace(/ {4,}/g, '   ').trim().slice(0, n);
+  const filename = (clean(b.filename, 120).replace(/[\\/:*?"<>|]/g, '-') || 'Terminal Report') .replace(/\.pdf$/i, '') + '.pdf';
+  const parent = clean(b.parentName, 60) || 'Parent/Guardian', student = clean(b.studentName, 80) || 'your ward', term = clean(b.term, 60) || 'end-of-term';
+  const caption = String(b.caption || '').slice(0, 1000);
+  const base = `https://graph.facebook.com/${env.WHATSAPP_API_VERSION || WA_VERSION}/${env.WHATSAPP_PHONE_ID}`;
+  const auth = { authorization: 'Bearer ' + env.WHATSAPP_TOKEN };
+  const who = `${principal.user.name} (${principal.user.email || principal.user.username})`;
+  const fail = async (msg) => { await trace(ctx, who, 'Admin', `WhatsApp report NOT sent to ${to} (${student}): ${msg}`.slice(0, 200), b.device || '', ctx.ip || ''); return err(502, msg); };
+  const metaErr = (j, r) => String((j && j.error && (j.error.error_user_msg || j.error.message)) || ('WhatsApp error ' + r.status)).slice(0, 200);
+  // 1) upload the PDF, 2) send it
+  let mediaId;
+  try {
+    const fd = new FormData();
+    fd.append('messaging_product', 'whatsapp');
+    fd.append('type', 'application/pdf');
+    fd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
+    const r = await ctx.fetch(base + '/media', { method: 'POST', headers: auth, body: fd });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.id) return await fail('Upload failed — ' + metaErr(j, r));
+    mediaId = j.id;
+  } catch (e) { return await fail('Could not reach WhatsApp (upload).'); }
+  const msg = env.WHATSAPP_TEMPLATE
+    ? { messaging_product: 'whatsapp', to, type: 'template', template: { name: env.WHATSAPP_TEMPLATE, language: { code: env.WHATSAPP_TEMPLATE_LANG || 'en' }, components: [
+        { type: 'header', parameters: [{ type: 'document', document: { id: mediaId, filename } }] },
+        { type: 'body', parameters: [parent, term, student].map(text => ({ type: 'text', text })) },
+      ] } }
+    : { messaging_product: 'whatsapp', to, type: 'document', document: { id: mediaId, filename, caption } };
+  try {
+    const r = await ctx.fetch(base + '/messages', { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify(msg) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !(j.messages && j.messages[0])) return await fail(metaErr(j, r));
+    await trace(ctx, who, 'Admin', `WhatsApp report sent to ${to} (${student}, ${term})`.slice(0, 200), b.device || '', ctx.ip || '');
+    return ok({ ok: true, id: j.messages[0].id, token: issue(ctx, principal) });
+  } catch (e) { return await fail('Could not reach WhatsApp (send).'); }
+}
+
 /* ---------------------------------------------------------------- backups */
 // Backups are full copies of the school's data (users, settings, every class of students). They are kept in
 // the same store under "backup/<id>"; a small list ("backup-index") holds one summary line per backup.
@@ -680,6 +740,8 @@ export async function handle(ctx, req) {
       case 'createUser': return await createUser(ctx, principal, b);
       case 'setPassword': return await setPassword(ctx, principal, b);
       case 'sendSms': return await sendSms(ctx, principal, b);
+      case 'waStatus': return waStatus(ctx, principal);
+      case 'sendWhatsAppReport': return await sendWhatsAppReport(ctx, principal, b);
       case 'trace':
         if (principal.role !== 'admin') return err(403, 'Only the administrator can view the login trace.');
         return ok({ loginTrace: (await getJ(ctx.db, 'trace', [])).slice(-200), token: issue(ctx, principal) });

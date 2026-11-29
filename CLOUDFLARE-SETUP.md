@@ -32,3 +32,29 @@ Cloudflare D1 keeps point-in-time history (Time Travel). Restore with `npx wrang
 - The admin can also use **Settings > Backup & Restore** to back up now, download a copy to their own computer, or restore a backup. A safety copy of the current data is saved before every restore.
 - Keep a downloaded copy somewhere outside Cloudflare now and then (for example at the end of each term).
 - Free-plan note: Cloudflare D1 allows 500 MB per database on the free plan. Backups of a school with many photos can be large. If a backup ever fails with a storage error, tell me and I will lower how many are kept.
+
+## Sending terminal reports to parents on WhatsApp
+Page: **Parent Portal Access**. Pick the semester (and year / department / class to narrow it), then:
+- **WhatsApp PDF** on a student's row sends that one parent their child's terminal report.
+- **Send Terminal Reports (WhatsApp)** sends to every parent in the current filter.
+
+Each report is made into a PDF named *student name - class*. Students are skipped (and shown why) if the parent has no phone number, the Terminal Report is switched off for them, or no scores are captured for that semester.
+
+**Free way (works now, no setup):** on a phone, *Share PDF to WhatsApp* opens WhatsApp with the PDF attached — pick the parent and send. On a computer, *Download PDF + open chat* saves the PDF and opens the parent's WhatsApp chat with the message typed; attach the PDF (📎) and send. For many parents use *Send one by one* (it prepares the next PDF while you send), or *Download all PDFs (ZIP)*, which also includes a send list.
+
+**Automatic way (one click for the whole class):** uses Meta's official WhatsApp Business Platform. Meta charges a small fee per message (check current WhatsApp pricing for Ghana); everything else stays free.
+1. At business.facebook.com create a Meta Business account, then at developers.facebook.com create an app of type **Business** and add **WhatsApp**.
+2. Add the school's phone number (a number **not** already used on the WhatsApp app) and verify it. Copy its **Phone number ID**.
+3. In Business Settings > System users, create a system user, give it the app with *whatsapp_business_messaging* permission, and generate a **permanent token**.
+4. In WhatsApp Manager > Message templates, create a **Utility** template named `terminal_report`, language English, with:
+   - Header: **Document**
+   - Body: `Dear {{1}}, please find attached the {{2}} Terminal Report for {{3}}. - Asuom Senior High School`
+   Wait until it shows **Approved**.
+5. In this folder run:
+   - `npx wrangler secret put WHATSAPP_TOKEN` (paste the token)
+   - `npx wrangler secret put WHATSAPP_PHONE_ID`
+   - `npx wrangler secret put WHATSAPP_TEMPLATE` (type `terminal_report`)
+   - `npm run cf:deploy`
+6. Send one report to your own number to test. Every send (and any failure with WhatsApp's reason) is recorded in the sign-in trace.
+
+Without a template, WhatsApp only delivers to parents who have messaged the school number in the last 24 hours, so set up the template before bulk sending.
